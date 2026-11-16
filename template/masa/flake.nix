@@ -171,6 +171,7 @@
           pkgs.luceeExtensions.compress_extension
           # Masa's emailUtility uses <cfpop>; Lucee 7.1 moved the mail tags into this extension
           pkgs.luceeExtensions.mail_extension
+          pkgs.luceeExtensions.esapi_extension
         ];
 
         # bound here rather than inline in `packages` so `checks` can reuse it
