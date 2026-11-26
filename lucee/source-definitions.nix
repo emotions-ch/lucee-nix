@@ -5,6 +5,11 @@
 # still says X.Y.Z.P-SNAPSHOT. When the branch has moved past the release
 # (7.1.0.204) the exact commit is pinned instead.
 #
+# From 7.1.2 the pom version is ${revision} (LDEV-6516): rev is then the
+# commit of the release tag and mvnRevision = true builds it with
+# -Drevision=<version>. luceeMvnRepo = true also captures the Maven
+# artifacts the Lucee started inside the build downloads for its extensions.
+#
 # cacheEntries pre-seed Lucee's ant download cache (${rootDir}/cache/):
 # the .lex extensions from Require-Extension in the core MANIFEST.MF,
 # testbox, and the "stable loader" jar. File names must match what
@@ -256,6 +261,51 @@
         (lex cdn "compress-extension" "2.1.0.2-SNAPSHOT" "sha256-zotdxpirhHc1/4Csv7nhcLGoruwxLBK1aLxCLT0NHsc=")
         (lex mvn "mail-extension" "1.1.0.6" "sha256-zNtmF/pHQfEDiW7seSGspKzMYtSqmYlXjalWRo3kpc4=")
         (lex mvn "ftp-extension" "1.0.0.5-RC" "sha256-cbsa6OMjgDO6/LxyQtyT4e1UF0M3N8z0W26fMYN9gVI=")
+        {
+          name = "testbox-3.2.0.zip";
+          url = "https://downloads.ortussolutions.com/ortussolutions/testbox/3.2.0/testbox-3.2.0.zip";
+          hash = "sha256-VBEL9l4mPUAsWQJlCeGxOJpb3YXv82Yza9u/rqW0ihA=";
+        }
+        {
+          name = "lucee-5.3.7.48.jar";
+          url = "https://cdn.lucee.org/lucee-5.3.7.48.jar";
+          hash = "sha256-w0oigFqXhHtNRDVcKVrT06YPWLjZQzxtrPhK3rWwV6w=";
+        }
+      ];
+  };
+
+  lucee7_1_2_195 = {
+    version = "7.1.2.195";
+    rev = "43de5508cb67af26153a0ddf21ce9c0598bac227";
+    srcHash = "sha256-appK6D8T24nwrSPcnh2NHJ3E+t9j4aG59I3hbDbwYTg=";
+    mvnDepsHash = "sha256-wpTWOlgVqDEI/hKoeNFVUJQyozRIayYmAEd5GMiNuHE=";
+    javaVersion = 25;
+    mvnRevision = true;
+    luceeMvnRepo = true;
+    cacheEntries =
+      let
+        mvn = "https://repo1.maven.org/maven2/org/lucee";
+        cdn = "https://cdn.lucee.org/org/lucee";
+        lex = base: artifact: version: hash: {
+          name = "org.lucee-${artifact}-${version}.lex";
+          url = "${base}/${artifact}/${version}/${artifact}-${version}.lex";
+          inherit hash;
+        };
+      in
+      [
+        (lex mvn "mysql-jdbc-extension" "26.7.0" "sha256-09nFXSNFuxohi6h4QpGr8eeZtJPp/2w3fglyyXi83N0=")
+        (lex mvn "mssql-jdbc-extension" "13.2.1" "sha256-j6RP40UBVE9EGUOEr2A0eWCzjwAVkdxSfjZrauVBQRQ=")
+        (lex mvn "postgresql-jdbc-extension" "42.7.11" "sha256-gj47di524NPOGZTOI/E06rl9/omWu9XnEgXH5bKf2vo=")
+        (lex mvn "administrator-extension" "1.0.0.9" "sha256-08s9/gfhj7DPTbnIF7wGVaFor/j8g4n/zBppElYHDWE=")
+        (lex mvn "documentation-extension" "1.0.0.8" "sha256-wmd6eGBw/wHPT35ybKS/17lx9LrN7nsY8pr+A8hXhK0=")
+        (lex mvn "s3-extension" "2.0.3.1" "sha256-6SnOn53FugffVLZ4fN94BdcLMVf21YZJgm54SDMLWNs=")
+        (lex mvn "pdf-extension" "2.0.1.0" "sha256-7zom513aiGwdzhZP5rhFbnRyvhy+nAnbMGjPZUpsq5U=")
+        (lex mvn "image-extension" "3.1.0.11" "sha256-kUxfL4Wg1tEFuV8flB2etg8neNK8z4zr+UNom5iKLGY=")
+        (lex mvn "esapi-extension" "3.1.0.1" "sha256-vx4mnf9XbROZFOsS1D+JK+JCqUDAOam7LxpKFduvUWk=")
+        (lex mvn "scheduler-classic-extension" "1.0.0.2" "sha256-GYsLKgoDI9CDOlEv13wRKn5Ix3faBSpy5m1DTl+KDxg=")
+        (lex mvn "compress-extension" "2.1.0.3" "sha256-2SclFPX94VyE0Ou4zyzzSJXpaZ02TqIQz6rAv8AAk4w=")
+        (lex mvn "mail-extension" "1.1.0.17" "sha256-iHXOugORCAIfAvXzkmjfRnTGK0cWjajH27fIk1MUwl0=")
+        (lex mvn "ftp-extension" "1.0.0.9" "sha256-5Bas+FcpgiZNCvL3ehLI9I/hH1einAbLjkDstnYp5PQ=")
         {
           name = "testbox-3.2.0.zip";
           url = "https://downloads.ortussolutions.com/ortussolutions/testbox/3.2.0/testbox-3.2.0.zip";

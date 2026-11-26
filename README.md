@@ -105,11 +105,11 @@ mkTomcatLucee {
 - **`luceeJar`** (string, optional): Lucee JAR version to use. Every entry
   comes in three flavors: bare (full jar), `-light` (no extensions) and
   `-zero` (no extensions, no admin/doc). Available options:
-  - `"lucee7-zero"` (default) - the current Stable release per
-    download.lucee.org (7.1.0.204), built from source (see
+  - `"lucee7-zero"` (default) - the newest 7.x release (7.1.2.195),
+    built from source (see
     `doc/updating.md`); `"lucee7_0"` and `"lucee7_1"` track the newest
     release of those lines
-  - `"lucee7_0_1_100-zero"` ... `"lucee7_1_0_204-zero"` - every release
+  - `"lucee7_0_1_100-zero"` ... `"lucee7_1_2_195-zero"` - every release
     above 7.0.0, pinned by version, all built from source
   - `"lucee7_0_0_395-zero-bin"`, `"lucee6-zero-bin"`, ... - prebuilt jars
     from cdn.lucee.org for versions the source build does not cover

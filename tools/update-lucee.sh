@@ -6,6 +6,8 @@
 #   ./tools/update-lucee.sh 7.0.4.34           # print the pin snippet for a version
 #   ./tools/update-lucee.sh 7.1.0.204 <rev>    # pin an explicit commit (when the
 #                                              # release branch head moved on)
+#   ./tools/update-lucee.sh 7.1.2.195          # ${revision} release: pins the
+#                                              # commit of the release tag
 #   ./tools/update-lucee.sh --write 7.0.4.34 [rev]
 #                                              # write the pin, its mvnDepsHash
 #                                              # and the aliases in place
@@ -36,11 +38,33 @@ stable_versions() {
   curl -fsSL "$MAVEN_META" | sed -n 's/.*<version>\(.*\)<\/version>.*/\1/p' | grep -v -- '-RC\|-BETA\|-ALPHA\|-SNAPSHOT'
 }
 
+pom_version_of() {
+  sed -n '/<artifactId>lucee<\/artifactId>/{n;s/.*<version>\(.*\)<\/version>.*/\1/p;}' <<<"$1" | head -n1
+}
+
+pom_property() {
+  sed -n "s|.*<$2>\(.*\)</$2>.*|\1|p" <<<"$1" | head -n1
+}
+
+# the commit a release tag points at (peeled for annotated tags), empty if none
+tag_commit() {
+  local refs
+  refs=$(git ls-remote "$REPO" "refs/tags/$1" "refs/tags/$1^{}")
+  awk '$2 ~ /\^\{\}$/ { peeled = $1 } { plain = $1 } END { print (peeled != "" ? peeled : plain) }' <<<"$refs"
+}
+
 # Resolve, verify and prefetch one release and print its attrset. With
 # with_comments=1 it is the paste-ready snippet of the plain mode.
+#
+# From 7.1.2 on (LDEV-6516) the pom version is ${revision} and upstream's
+# release build passes -Drevision=<version>, then tags the built commit with
+# the numeric version. For those the release commit is the tag's commit and
+# the pin gets mvnRevision = true, plus luceeMvnRepo = true for the Maven
+# artifacts the in-build Lucee resolves itself (see lucee/source.nix).
 attrset() {
-  local version="$1" with_comments="$2" rev
-  local branch="${version%.*}"
+  local version="$1" with_comments="$2" rev pom tag_rev tag_pom mvn_revision=0
+  local branch="${version%.*}" numeric="${version%%-*}" qualifier=""
+  [[ "$version" != *-* ]] || qualifier="-${version#*-}"
 
   if [[ $# -ge 3 ]]; then
     rev="$3"
@@ -56,8 +80,38 @@ attrset() {
   fi
 
   echo "==> Verifying loader/pom.xml at $rev says $version (non-SNAPSHOT)" >&2
-  pom_version=$(curl -fsSL "$RAW/$rev/loader/pom.xml" | sed -n '/<artifactId>lucee<\/artifactId>/{n;s/.*<version>\(.*\)<\/version>.*/\1/p;}')
-  if [[ "$pom_version" != "$version" ]]; then
+  pom=$(curl -fsSL "$RAW/$rev/loader/pom.xml")
+  pom_version=$(pom_version_of "$pom")
+  if [[ "$pom_version" != "$version" && $# -lt 3 ]]; then
+    tag_rev=$(tag_commit "$numeric")
+    if [[ -n "$tag_rev" ]] && tag_pom=$(curl -fsSL "$RAW/$tag_rev/loader/pom.xml") \
+      && [[ "$(pom_version_of "$tag_pom")" == "\${revision}" ]]; then
+      echo "==> pom of release tag $numeric says \${revision} (LDEV-6516), taking its commit" >&2
+      echo "    $tag_rev" >&2
+      rev="$tag_rev"
+      pom="$tag_pom"
+      pom_version="\${revision}"
+    fi
+  fi
+
+  if [[ "$pom_version" == "\${revision}" ]]; then
+    mvn_revision=1
+    echo "==> Verifying $rev is the commit tagged $numeric and its pom builds $version with -Drevision" >&2
+    tag_rev=$(tag_commit "$numeric")
+    if [[ "$rev" != "$tag_rev" ]]; then
+      echo "ERROR: $rev is not the commit tagged $numeric ('${tag_rev:-no such tag}')." >&2
+      echo "Upstream tags the commit each \${revision} release was built from;" >&2
+      echo "pin that commit (leave out the rev argument)." >&2
+      exit 1
+    fi
+    pom_base=$(pom_property "$pom" lucee.version.base)
+    pom_qualifier=$(pom_property "$pom" lucee.version.qualifier)
+    if [[ "$pom_base" != "${numeric%.*}" || "$pom_qualifier" != "$qualifier" ]]; then
+      echo "ERROR: pom at $rev has base '$pom_base' and qualifier '$pom_qualifier'," >&2
+      echo "so the build tagged $numeric was $pom_base.${numeric##*.}$pom_qualifier, not $version." >&2
+      exit 1
+    fi
+  elif [[ "$pom_version" != "$version" ]]; then
     echo "ERROR: pom at $rev says '$pom_version', expected '$version'." >&2
     echo "The release commit may not be the branch head; find the commit whose" >&2
     echo "pom matches (git log on the branch, or the release tag's ^{} commit)" >&2
@@ -83,6 +137,13 @@ attrset() {
   # build-extensions.xml (src="${extURLMaven}${extFooGroupPath}..." vs
   # ${extURLCDN}); the copies can differ between mirrors, so mirror the choice
   build_ext=$(curl -fsSL "$RAW/$rev/ant/build-extensions.xml")
+  if grep -q 'ExtensionFilename}' <<<"$build_ext" || cut -d';' -f1 <<<"$extensions" | grep -q ':.*:.*:'; then
+    echo "ERROR: $version uses classified extensions (group:artifact:version:classifier)" >&2
+    echo "and mvn_<group>_<artifact>_<version>[_<classifier>].lex cache names in" >&2
+    echo "ant/build-extensions.xml (Lucee 8). The cacheEntries this script writes" >&2
+    echo "do not cover that layout yet." >&2
+    exit 1
+  fi
   camelcase() {
     local out="" part
     for part in ${1//-/ }; do out+="${part^}"; done
@@ -91,6 +152,7 @@ attrset() {
 
   cache_lines=""
   while IFS=: read -r group artifact ext_version; do
+    ext_version="${ext_version%%;*}"
     prop="ext$(camelcase "$artifact")GroupPath"
     if grep -q "extURLCDN}\${$prop}" <<<"$build_ext"; then
       base="cdn"
@@ -98,6 +160,15 @@ attrset() {
     elif grep -q "extURLMaven}\${$prop}" <<<"$build_ext"; then
       base="mvn"
       url="$EXT_MAVEN/$artifact/$ext_version/$artifact-$ext_version.lex"
+    elif grep -q '<macrodef name="download-extension">' <<<"$build_ext"; then
+      # 7.1.2+: every extension tries Maven Central first, then cdn.lucee.org
+      url="$EXT_MAVEN/$artifact/$ext_version/$artifact-$ext_version.lex"
+      if curl -fsIL -o /dev/null "$url"; then
+        base="mvn"
+      else
+        base="cdn"
+        url="$EXT_CDN/$artifact/$ext_version/$artifact-$ext_version.lex"
+      fi
     else
       echo "ERROR: no <get> for \${$prop} found in ant/build-extensions.xml" >&2
       echo "(the naming scheme may have changed; check the file at $rev)" >&2
@@ -140,6 +211,12 @@ EOF
   cat <<EOF
     mvnDepsHash = "$FAKE_HASH";
     javaVersion = 25;
+EOF
+  if [[ $mvn_revision == 1 ]]; then
+    echo "    mvnRevision = true;"
+    echo "    luceeMvnRepo = true;"
+  fi
+  cat <<EOF
     cacheEntries =
       let
         mvn = "$EXT_MAVEN";

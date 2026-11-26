@@ -69,6 +69,9 @@ and only then opens a PR, see [CI](ci.md#scheduled-updates-gradient-21).
    branch, usually a commit named "release", or the tag's `^{}` commit) and
    pass it as the second argument.
 
+   Releases whose pom says `${revision}` (7.1.2 on) pin the release tag's
+   commit instead, see [`${revision}` releases](#revision-releases-712-on).
+
 3. Paste the snippet into `lucee/source-definitions.nix`. Attrs are keyed by
    full version (`lucee7_1_0_204`); if the new release is the new "Stable"
    on download.lucee.org, also bump the `aliases` set in `lucee/source.nix`
@@ -110,12 +113,50 @@ and only then opens a PR, see [CI](ci.md#scheduled-updates-gradient-21).
 - **pom says `-SNAPSHOT` at the branch head** — the release branch moved past
   the release commit. Find the commit whose pom matches the release version
   (`git log` on the branch) and use its sha as `rev` manually.
-- **pom says `${revision}`** — from 7.1.2 (and 8.0) on, Lucee uses CI-friendly
-  Maven versions (LDEV-6516): the pom only says
-  `<base>.0-SNAPSHOT` and the release build injects `-Drevision=<version>`,
-  so no commit's pom matches the release. These lines cannot be pinned until
-  `lucee/source.nix` passes `-Drevision` and the updater takes the release
-  tag's `^{}` commit; `--auto` reports and skips them.
+- **`<rev>` is not the commit tagged `<version>`** (`${revision}`
+  releases only) — an explicit `rev` was passed that is not the release
+  tag's commit. Leave the `rev` out; the tag is the release commit.
+- **pom has qualifier `-SNAPSHOT`** (`${revision}` releases only) — the
+  commit tagged with that number was a snapshot build, not the release
+  (upstream tags every mainline build). Check the version on Maven Central.
+- **classified extensions (Lucee 8)** — 8.0 lists extensions as
+  `group:artifact:version:classifier` (`:lite`) and caches them as
+  `mvn_<group>_<artifact>_<version>[_<classifier>].lex`. The `cacheEntries`
+  the script writes only know the 7.x layout, so 8.x releases are refused
+  (`--auto` reports them as failed and exits non-zero) until that is added.
+
+## `${revision}` releases (7.1.2 on)
+
+From 7.1.2 (and 8.0) Lucee uses CI-friendly Maven versions (LDEV-6516):
+`loader/pom.xml` says `<version>${revision}</version>`, which defaults to
+`<lucee.version.base>.0<lucee.version.qualifier>` (e.g. `7.1.2.0`). The
+release workflow picks the next build number, runs Maven with
+`-Drevision=<version>` and then puts an annotated tag `<version>` on the
+commit it built, so no commit's pom ever names the release.
+
+The updater still checks the release branch head first, so old-scheme
+releases resolve exactly as before. Only when that pom does not name the
+release does it look at the release tag's commit (`refs/tags/<version>^{}`);
+if the pom there says `${revision}`, it:
+
+- pins that commit as `rev` instead of the release branch head,
+- verifies the pom's `lucee.version.base` matches and its
+  `lucee.version.qualifier` is empty (a `-SNAPSHOT` qualifier means the tag
+  marks a snapshot build, which is an error),
+- writes `mvnRevision = true;` into the pin, which makes `lucee/source.nix`
+  pass `-Drevision=<version>` to both the Maven deps and the offline build,
+  so the jars and the `.lco` carry the release version,
+- writes `luceeMvnRepo = true;`: the Lucee that the build boots to compile
+  the CFML archives resolves Maven dependencies of the bundled extensions on
+  its own (7.1.2.195: `protobuf-java` for the MySQL driver), which fails
+  offline. With the flag, `LUCEE_MAVEN_LOCAL_REPOSITORY` points that
+  resolver at `$TMPDIR/lucee-mvn` in both derivations; the Maven deps
+  derivation stores it as `lucee-mvn/` next to `m2/` (so it is part of
+  `mvnDepsHash`) and the offline build starts from that copy.
+
+Extensions from 7.1.2 on are fetched by ant from Maven Central with
+cdn.lucee.org as fallback; the updater mirrors that by probing Maven Central
+first. `;since=...` attributes in `Require-Extension` are ignored.
 
 ## Prebuilt `-bin` jars (`lucee/definitions.nix`)
 

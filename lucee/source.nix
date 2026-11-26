@@ -47,6 +47,8 @@ let
     , srcHash
     , mvnDepsHash
     , cacheEntries
+    , mvnRevision ? false
+    , luceeMvnRepo ? false
     , ...
     }:
     let
@@ -73,8 +75,18 @@ let
           --replace-fail '<property name="testcases" value="true" />' ""
       '';
 
-      # testbox.lar is only consumed by the (skipped) test run
-      mvnFlags = "-B -DcompileTestBox=false";
+      # - testbox.lar is only consumed by the (skipped) test run
+      # - mvnRevision: from 7.1.2 the pom version is ${revision} (LDEV-6516)
+      #   and defaults to <base>.0; upstream's release build passes the real
+      #   version, so the jars and the .lco are named after it
+      mvnFlags = "-B -DcompileTestBox=false" + lib.optionalString mvnRevision " -Drevision=${version}";
+
+      # luceeMvnRepo: from 7.1.2 the Lucee booted inside the build resolves
+      # Maven dependencies of the bundled extensions itself (e.g. protobuf-java
+      # for the MySQL driver) into a repository under temp/, which ant deletes
+      # at the end. Point it at $TMPDIR/lucee-mvn instead, capture that next
+      # to ~/.m2 in mvnDeps and seed it for the offline build.
+      luceeMvn = "$TMPDIR/lucee-mvn";
 
       seedBuildEnv = ''
         export HOME=$TMPDIR
@@ -82,7 +94,7 @@ let
         chmod -R u+w cache
       '';
 
-      mvnDeps = buildPkgs.stdenv.mkDerivation {
+      mvnDeps = buildPkgs.stdenv.mkDerivation ({
         pname = "lucee-mvn-deps";
         inherit version src postPatch;
         nativeBuildInputs = [ jdk maven ];
@@ -112,9 +124,22 @@ let
         outputHashAlgo = "sha256";
         outputHashMode = "recursive";
         outputHash = mvnDepsHash;
-      };
+      } // lib.optionalAttrs luceeMvnRepo {
+        preBuild = ''
+          export LUCEE_MAVEN_LOCAL_REPOSITORY=${luceeMvn}
+        '';
+        postInstall = ''
+          mkdir -p ${luceeMvn}
+          find ${luceeMvn} -type f \
+            \( -name '*.lastUpdated' \
+            -o -name 'resolver-status.properties' \
+            -o -name '_remote.repositories' \
+            -o -name 'maven-metadata-*.xml' \) -delete
+          cp -r ${luceeMvn} $out/lucee-mvn
+        '';
+      });
     in
-    buildPkgs.stdenv.mkDerivation {
+    buildPkgs.stdenv.mkDerivation ({
       pname = "lucee-source";
       inherit version src postPatch;
       nativeBuildInputs = [ jdk maven ];
@@ -141,7 +166,13 @@ let
         cp loader/target/${version}.lco $out/lucee.lco
         runHook postInstall
       '';
-    };
+    } // lib.optionalAttrs luceeMvnRepo {
+      preBuild = ''
+        export LUCEE_MAVEN_LOCAL_REPOSITORY=${luceeMvn}
+        cp -r ${mvnDeps}/lucee-mvn ${luceeMvn}
+        chmod -R u+w ${luceeMvn}
+      '';
+    });
 
   flavors = {
     "" = {
@@ -193,9 +224,9 @@ let
   # Friendly aliases -> the newest release of each line; lucee7 is the newest
   # 7.x pin overall. Moved by tools/update-lucee.sh --write / --auto.
   aliases = {
-    lucee7 = "lucee7_1_0_204";
+    lucee7 = "lucee7_1_2_195";
     lucee7_0 = "lucee7_0_5_41";
-    lucee7_1 = "lucee7_1_0_204";
+    lucee7_1 = "lucee7_1_2_195";
   };
 
   aliasJars = lib.concatMapAttrs
