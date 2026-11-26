@@ -3,6 +3,10 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # Toolchain (JDK, Maven) for the Lucee source build. Deliberately separate from
+    # `nixpkgs` so a consumer's `follows` does not change it: the mvnDepsHash pins
+    # only match the Maven they were captured with.
+    nixpkgs-lucee-build.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
     treefmt-nix = {
       url = "github:numtide/treefmt-nix";
@@ -17,6 +21,7 @@
   outputs =
     { self
     , nixpkgs
+    , nixpkgs-lucee-build
     , flake-utils
     , treefmt-nix
     , lucee-dockerfiles
@@ -30,6 +35,7 @@
           luceeUtils = import ./lucee {
             inherit (final) lib;
             pkgs = final;
+            buildPkgs = nixpkgs-lucee-build.legacyPackages.${final.stdenv.hostPlatform.system};
             inherit lucee-dockerfiles;
           };
           extensionUtils = import ./extensions {

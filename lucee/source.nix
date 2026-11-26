@@ -14,23 +14,29 @@
 #  - the real offline build, seeded with that .m2 plus a pre-populated
 #    ${rootDir}/cache/ (linkFarm of pinned .lex/testbox/stable-loader files,
 #    which turns every ant <get> into a no-op)
+#
+# The whole build (JDK, Maven, stdenv, fetchers) comes from `buildPkgs`, the
+# `nixpkgs-lucee-build` flake input, not from the consumer's nixpkgs: the
+# mvnDepsHash pins only match the Maven they were captured with. Only the
+# runtime side (flavor wrappers, Tomcat) uses `pkgs`.
 { lib
 , pkgs
+, buildPkgs
 }:
 
 let
-  jdk = pkgs.jdk21; # upstream builds with 21, bytecode targets 11
-  maven = pkgs.maven.override { jdk_headless = jdk; };
+  jdk = buildPkgs.jdk21; # upstream builds with 21, bytecode targets 11
+  maven = buildPkgs.maven.override { jdk_headless = jdk; };
 
   definitions = import ./source-definitions.nix;
 
   mkCache =
     entries:
-    pkgs.linkFarm "lucee-build-cache" (
+    buildPkgs.linkFarm "lucee-build-cache" (
       map
         (e: {
           inherit (e) name;
-          path = pkgs.fetchurl { inherit (e) url hash; };
+          path = buildPkgs.fetchurl { inherit (e) url hash; };
         })
         entries
     );
@@ -44,7 +50,7 @@ let
     , ...
     }:
     let
-      src = pkgs.fetchFromGitHub {
+      src = buildPkgs.fetchFromGitHub {
         owner = "lucee";
         repo = "Lucee";
         inherit rev;
@@ -76,7 +82,7 @@ let
         chmod -R u+w cache
       '';
 
-      mvnDeps = pkgs.stdenv.mkDerivation {
+      mvnDeps = buildPkgs.stdenv.mkDerivation {
         pname = "lucee-mvn-deps";
         inherit version src postPatch;
         nativeBuildInputs = [ jdk maven ];
@@ -108,7 +114,7 @@ let
         outputHash = mvnDepsHash;
       };
     in
-    pkgs.stdenv.mkDerivation {
+    buildPkgs.stdenv.mkDerivation {
       pname = "lucee-source";
       inherit version src postPatch;
       nativeBuildInputs = [ jdk maven ];

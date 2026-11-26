@@ -44,7 +44,7 @@ change goes through a human diff.
 4. Fill in `mvnDepsHash` by trust-on-first-use: leave the fake hash, run
 
    ```sh
-   nix build .#legacyPackages.x86_64-linux.lucee-jars.lucee7-src
+   nix build .#legacyPackages.x86_64-linux.lucee-jars.lucee7
    ```
 
    and copy the `got: sha256-...` hash from the mismatch error into
@@ -63,10 +63,17 @@ change goes through a human diff.
   republished upstream. `compress-extension` is pinned at a `-SNAPSHOT`
   version by Lucee itself, so this is expected eventually. Re-run
   `./tools/update-lucee.sh <version>` and take the new hash for that entry.
-- **`mvnDepsHash` mismatch after a nixpkgs bump** — Maven repo layout
-  nondeterminism. Extend the `find ... -delete` normalization list in
-  `lucee/source.nix` (`mvnDeps.installPhase`) if a new metadata file type
-  shows up; otherwise just re-TOFU the hash.
+- **Stale `mvnDepsHash` after a toolchain bump** — the source build takes
+  its JDK and Maven from the `nixpkgs-lucee-build` flake input, not from
+  `nixpkgs`, so `nix flake update nixpkgs` (or a consumer's
+  `inputs.nixpkgs.follows`) never touches it. Updating `nixpkgs-lucee-build`
+  can change which Maven plugins get resolved. Because `lucee-mvn-deps` is
+  fixed-output, a stale hash does not show up as a hash mismatch: the old
+  dependency set is reused and the offline build fails with "Cannot access
+  central in offline mode". Re-TOFU every `mvnDepsHash` after such an update.
+  If a rebuilt set is not reproducible (hash mismatch on `--rebuild`), extend
+  the `find ... -delete` normalization list in `lucee/source.nix`
+  (`mvnDeps.installPhase`) for the new metadata file type.
 - **pom says `-SNAPSHOT` at the branch head** — the release branch moved past
   the release commit. Find the commit whose pom matches the release version
   (`git log` on the branch) and use its sha as `rev` manually.

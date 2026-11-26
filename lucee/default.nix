@@ -1,5 +1,6 @@
 { lib
 , pkgs
+, buildPkgs
 , lucee-dockerfiles
 ,
 }:
@@ -36,7 +37,7 @@ let
 
   jar =
     import ./definitions.nix { inherit mkLuceeVersion; }
-    // (import ./source.nix { inherit lib pkgs; }).jars;
+    // (import ./source.nix { inherit lib pkgs buildPkgs; }).jars;
 
   # webapp must be in directory named webapps/ROOT
   examplePage = pkgs.runCommand "lucee-webapp-root" { } ''
