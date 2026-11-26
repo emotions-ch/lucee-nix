@@ -190,8 +190,8 @@ let
 
   versionedJars = lib.concatMapAttrs mkJarsFor definitions;
 
-  # Friendly aliases -> the newest release of each line. lucee7 tracks what
-  # https://download.lucee.org/ calls "Stable". Bumped by hand on updates.
+  # Friendly aliases -> the newest release of each line; lucee7 is the newest
+  # 7.x pin overall. Moved by tools/update-lucee.sh --write / --auto.
   aliases = {
     lucee7 = "lucee7_1_0_204";
     lucee7_0 = "lucee7_0_5_41";

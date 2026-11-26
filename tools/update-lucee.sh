@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
-# Generate a lucee/source-definitions.nix entry for a Lucee release.
+# Generate lucee/source-definitions.nix entries for Lucee releases.
 #
 # Usage:
 #   ./tools/update-lucee.sh                    # list available release versions
 #   ./tools/update-lucee.sh 7.0.4.34           # print the pin snippet for a version
 #   ./tools/update-lucee.sh 7.1.0.204 <rev>    # pin an explicit commit (when the
 #                                              # release branch head moved on)
+#   ./tools/update-lucee.sh --write 7.0.4.34 [rev]
+#                                              # write the pin, its mvnDepsHash
+#                                              # and the aliases in place
+#   ./tools/update-lucee.sh --auto             # --write the newest release of
+#                                              # every line that is not pinned yet
 #
-# Prints the finished attrset snippet to stdout; paste it into
-# lucee/source-definitions.nix yourself. Deliberately not self-writing.
-# The mvnDepsHash is left as a fake hash - build once and copy the real
-# hash from the mismatch error (see doc/updating.md).
+# The snippet mode prints the attrset to stdout with a fake mvnDepsHash; paste
+# it into lucee/source-definitions.nix yourself and build once to get the real
+# hash (see doc/updating.md). --write and --auto do both steps themselves and
+# point the lucee<major>_<minor> and lucee<major> aliases in lucee/source.nix
+# at the new pin when it is the newest of its line / major. A line that fails
+# is reported and left out; --auto still writes the others and exits non-zero.
 set -euo pipefail
 
 MAVEN_META="https://repo1.maven.org/maven2/org/lucee/lucee/maven-metadata.xml"
@@ -18,106 +25,120 @@ REPO="https://github.com/lucee/Lucee"
 RAW="https://raw.githubusercontent.com/lucee/Lucee"
 EXT_MAVEN="https://repo1.maven.org/maven2/org/lucee"
 EXT_CDN="https://cdn.lucee.org/org/lucee"
+FAKE_HASH="sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
-if [[ $# -eq 0 ]]; then
-  echo "Available release versions (from Maven Central):" >&2
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DEFS="$ROOT/lucee/source-definitions.nix"
+SOURCE="$ROOT/lucee/source.nix"
+PIN_DONE=0
+
+stable_versions() {
   curl -fsSL "$MAVEN_META" | sed -n 's/.*<version>\(.*\)<\/version>.*/\1/p' | grep -v -- '-RC\|-BETA\|-ALPHA\|-SNAPSHOT'
-  exit 0
-fi
-
-version="$1"
-branch="${version%.*}"
-
-if [[ $# -ge 2 ]]; then
-  rev="$2"
-  echo "==> Using explicit rev $rev" >&2
-else
-  echo "==> Resolving head of release branch $branch" >&2
-  rev=$(git ls-remote "$REPO" "refs/heads/$branch" | cut -f1)
-  if [[ -z "$rev" ]]; then
-    echo "ERROR: branch $branch not found on $REPO" >&2
-    exit 1
-  fi
-  echo "    $rev" >&2
-fi
-
-echo "==> Verifying loader/pom.xml at $rev says $version (non-SNAPSHOT)" >&2
-pom_version=$(curl -fsSL "$RAW/$rev/loader/pom.xml" | sed -n '/<artifactId>lucee<\/artifactId>/{n;s/.*<version>\(.*\)<\/version>.*/\1/p;}')
-if [[ "$pom_version" != "$version" ]]; then
-  echo "ERROR: pom at $rev says '$pom_version', expected '$version'." >&2
-  echo "The release commit may not be the branch head; find the commit whose" >&2
-  echo "pom matches (git log on the branch, or the release tag's ^{} commit)" >&2
-  echo "and pass it as the second argument." >&2
-  exit 1
-fi
-
-echo "==> Prefetching source tree" >&2
-src_hash=$(nix flake prefetch "github:lucee/Lucee/$rev" --json | sed -n 's/.*"hash":"\([^"]*\)".*/\1/p')
-
-prefetch() {
-  nix store prefetch-file --json "$1" | sed -n 's/.*"hash":"\([^"]*\)".*/\1/p'
 }
 
-echo "==> Reading Require-Extension from core MANIFEST.MF" >&2
-# unwrap 72-byte manifest continuation lines (leading space), then pull the key
-extensions=$(curl -fsSL "$RAW/$rev/core/src/main/java/META-INF/MANIFEST.MF" \
-  | sed -e ':a' -e 'N' -e '$!ba' -e 's/\r//g' -e 's/\n //g' \
-  | sed -n 's/^Require-Extension: *//p' \
-  | tr ',' '\n' | sed 's/^ *//;s/ *$//' | grep .)
+# Resolve, verify and prefetch one release and print its attrset. With
+# with_comments=1 it is the paste-ready snippet of the plain mode.
+attrset() {
+  local version="$1" with_comments="$2" rev
+  local branch="${version%.*}"
 
-# which repo ant fetches each extension from is hardcoded per extension in
-# build-extensions.xml (src="${extURLMaven}${extFooGroupPath}..." vs
-# ${extURLCDN}); the copies can differ between mirrors, so mirror the choice
-build_ext=$(curl -fsSL "$RAW/$rev/ant/build-extensions.xml")
-camelcase() {
-  local out="" part
-  for part in ${1//-/ }; do out+="${part^}"; done
-  printf '%s' "$out"
-}
-
-cache_lines=""
-while IFS=: read -r group artifact ext_version; do
-  prop="ext$(camelcase "$artifact")GroupPath"
-  if grep -q "extURLCDN}\${$prop}" <<<"$build_ext"; then
-    base="cdn"
-    url="$EXT_CDN/$artifact/$ext_version/$artifact-$ext_version.lex"
-  elif grep -q "extURLMaven}\${$prop}" <<<"$build_ext"; then
-    base="mvn"
-    url="$EXT_MAVEN/$artifact/$ext_version/$artifact-$ext_version.lex"
+  if [[ $# -ge 3 ]]; then
+    rev="$3"
+    echo "==> Using explicit rev $rev" >&2
   else
-    echo "ERROR: no <get> for \${$prop} found in ant/build-extensions.xml" >&2
-    echo "(the naming scheme may have changed; check the file at $rev)" >&2
+    echo "==> Resolving head of release branch $branch" >&2
+    rev=$(git ls-remote "$REPO" "refs/heads/$branch" | cut -f1)
+    if [[ -z "$rev" ]]; then
+      echo "ERROR: branch $branch not found on $REPO" >&2
+      exit 1
+    fi
+    echo "    $rev" >&2
+  fi
+
+  echo "==> Verifying loader/pom.xml at $rev says $version (non-SNAPSHOT)" >&2
+  pom_version=$(curl -fsSL "$RAW/$rev/loader/pom.xml" | sed -n '/<artifactId>lucee<\/artifactId>/{n;s/.*<version>\(.*\)<\/version>.*/\1/p;}')
+  if [[ "$pom_version" != "$version" ]]; then
+    echo "ERROR: pom at $rev says '$pom_version', expected '$version'." >&2
+    echo "The release commit may not be the branch head; find the commit whose" >&2
+    echo "pom matches (git log on the branch, or the release tag's ^{} commit)" >&2
+    echo "and pass it as the second argument." >&2
     exit 1
   fi
-  echo "==> Prefetching $artifact-$ext_version.lex ($base)" >&2
-  hash=$(prefetch "$url")
-  cache_lines+="        (lex $base \"$artifact\" \"$ext_version\" \"$hash\")\n"
-done <<<"$extensions"
 
-echo "==> Reading testbox/stableLoader pins from ant/build-core.xml" >&2
-build_core=$(curl -fsSL "$RAW/$rev/ant/build-core.xml")
-testbox_version=$(sed -n 's/.*name="testboxVersion" value="\([^"]*\)".*/\1/p' <<<"$build_core")
-stable_loader=$(sed -n 's/.*name="stableLoader" value="\([^"]*\)".*/\1/p' <<<"$build_core")
+  echo "==> Prefetching source tree" >&2
+  src_hash=$(nix flake prefetch "github:lucee/Lucee/$rev" --json | sed -n 's/.*"hash":"\([^"]*\)".*/\1/p')
 
-testbox_url="https://downloads.ortussolutions.com/ortussolutions/testbox/$testbox_version/testbox-$testbox_version.zip"
-stable_url="https://cdn.lucee.org/$stable_loader.jar"
-echo "==> Prefetching testbox-$testbox_version.zip" >&2
-testbox_hash=$(prefetch "$testbox_url")
-echo "==> Prefetching $stable_loader.jar" >&2
-stable_hash=$(prefetch "$stable_url")
+  prefetch() {
+    nix store prefetch-file --json "$1" | sed -n 's/.*"hash":"\([^"]*\)".*/\1/p'
+  }
 
-attr="lucee${version//./_}"
+  echo "==> Reading Require-Extension from core MANIFEST.MF" >&2
+  # unwrap 72-byte manifest continuation lines (leading space), then pull the key
+  extensions=$(curl -fsSL "$RAW/$rev/core/src/main/java/META-INF/MANIFEST.MF" \
+    | sed -e ':a' -e 'N' -e '$!ba' -e 's/\r//g' -e 's/\n //g' \
+    | sed -n 's/^Require-Extension: *//p' \
+    | tr ',' '\n' | sed 's/^ *//;s/ *$//' | grep .)
 
-cat <<EOF
+  # which repo ant fetches each extension from is hardcoded per extension in
+  # build-extensions.xml (src="${extURLMaven}${extFooGroupPath}..." vs
+  # ${extURLCDN}); the copies can differ between mirrors, so mirror the choice
+  build_ext=$(curl -fsSL "$RAW/$rev/ant/build-extensions.xml")
+  camelcase() {
+    local out="" part
+    for part in ${1//-/ }; do out+="${part^}"; done
+    printf '%s' "$out"
+  }
 
-  # --- paste into lucee/source-definitions.nix, adjust the attr name ---
+  cache_lines=""
+  while IFS=: read -r group artifact ext_version; do
+    prop="ext$(camelcase "$artifact")GroupPath"
+    if grep -q "extURLCDN}\${$prop}" <<<"$build_ext"; then
+      base="cdn"
+      url="$EXT_CDN/$artifact/$ext_version/$artifact-$ext_version.lex"
+    elif grep -q "extURLMaven}\${$prop}" <<<"$build_ext"; then
+      base="mvn"
+      url="$EXT_MAVEN/$artifact/$ext_version/$artifact-$ext_version.lex"
+    else
+      echo "ERROR: no <get> for \${$prop} found in ant/build-extensions.xml" >&2
+      echo "(the naming scheme may have changed; check the file at $rev)" >&2
+      exit 1
+    fi
+    echo "==> Prefetching $artifact-$ext_version.lex ($base)" >&2
+    hash=$(prefetch "$url")
+    cache_lines+="        (lex $base \"$artifact\" \"$ext_version\" \"$hash\")\n"
+  done <<<"$extensions"
+
+  echo "==> Reading testbox/stableLoader pins from ant/build-core.xml" >&2
+  build_core=$(curl -fsSL "$RAW/$rev/ant/build-core.xml")
+  testbox_version=$(sed -n 's/.*name="testboxVersion" value="\([^"]*\)".*/\1/p' <<<"$build_core")
+  stable_loader=$(sed -n 's/.*name="stableLoader" value="\([^"]*\)".*/\1/p' <<<"$build_core")
+
+  testbox_url="https://downloads.ortussolutions.com/ortussolutions/testbox/$testbox_version/testbox-$testbox_version.zip"
+  stable_url="https://cdn.lucee.org/$stable_loader.jar"
+  echo "==> Prefetching testbox-$testbox_version.zip" >&2
+  testbox_hash=$(prefetch "$testbox_url")
+  echo "==> Prefetching $stable_loader.jar" >&2
+  stable_hash=$(prefetch "$stable_url")
+
+  attr="lucee${version//./_}"
+
+  if [[ "$with_comments" == 1 ]]; then
+    printf '\n  # --- paste into lucee/source-definitions.nix, adjust the attr name ---\n'
+  fi
+  cat <<EOF
   $attr = {
     version = "$version";
     rev = "$rev";
     srcHash = "$src_hash";
+EOF
+  if [[ "$with_comments" == 1 ]]; then
+    cat <<EOF
     # TOFU: build .#legacyPackages.<system>.lucee-jars.$attr once and
     # copy the real hash from the mismatch error
-    mvnDepsHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+EOF
+  fi
+  cat <<EOF
+    mvnDepsHash = "$FAKE_HASH";
     javaVersion = 25;
     cacheEntries =
       let
@@ -144,3 +165,164 @@ $(printf '%b' "$cache_lines" | sed 's/[[:space:]]*$//')
       ];
   };
 EOF
+}
+
+pinned_attrs() {
+  nix eval --raw --file "$DEFS" --apply 'd: builtins.concatStringsSep "\n" (builtins.attrNames d)'
+}
+
+attr_version() {
+  local v="${1#lucee}"
+  printf '%s' "${v//_/.}"
+}
+
+# true when version $1 is strictly newer than version $2
+newer() {
+  [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" == "$1" ]]
+}
+
+alias_target() {
+  sed -n "s/^    $1 = \"\(lucee[0-9_]*\)\";/\1/p" "$SOURCE"
+}
+
+set_alias() {
+  local alias="$1" attr="$2" current tmp
+  current=$(alias_target "$alias")
+  if [[ -z "$current" ]]; then
+    echo "==> Adding alias $alias = $attr" >&2
+    tmp=$(mktemp)
+    awk -v line="    $alias = \"$attr\";" '
+      /^  aliases = \{/ { inblock = 1 }
+      inblock && /^  \};/ { print line; inblock = 0 }
+      { print }
+    ' "$SOURCE" >"$tmp"
+    cat "$tmp" >"$SOURCE"
+    rm -f "$tmp"
+  elif newer "$(attr_version "$attr")" "$(attr_version "$current")"; then
+    echo "==> Moving alias $alias: $current -> $attr" >&2
+    sed -i "s/^    $alias = \"lucee[0-9_]*\";/    $alias = \"$attr\";/" "$SOURCE"
+  fi
+}
+
+mvn_deps_hash() {
+  local attr="$1" system log hash
+  system=$(nix eval --raw --impure --expr builtins.currentSystem)
+  log=$(mktemp)
+  echo "==> Building lucee-jars.$attr mvnDeps with the fake hash to learn mvnDepsHash" >&2
+  if (cd "$ROOT" && nix build --no-link ".#legacyPackages.$system.lucee-jars.$attr.build.mvnDeps") 2>&1 | tee "$log" >&2; then
+    rm -f "$log"
+    echo "ERROR: mvnDeps of $attr built with the fake hash" >&2
+    exit 1
+  fi
+  hash=$(sed -n 's/.*got: *\(sha256-[A-Za-z0-9+/=]*\).*/\1/p' "$log" | tail -n1)
+  rm -f "$log"
+  if [[ -z "$hash" ]]; then
+    echo "ERROR: the mvnDeps build of $attr failed without a hash mismatch (see above)" >&2
+    exit 1
+  fi
+  printf '%s' "$hash"
+}
+
+write_pin() {
+  local version="$1" attr pin hash backup major minor rest
+  attr="lucee${version//./_}"
+
+  if pinned_attrs | grep -qx "$attr"; then
+    echo "ERROR: $attr is already in lucee/source-definitions.nix" >&2
+    exit 1
+  fi
+
+  pin=$("$BASH" "$0" --attrset "$@")
+
+  backup=$(mktemp -d)
+  cp "$DEFS" "$SOURCE" "$backup/"
+  # shellcheck disable=SC2064
+  trap "[[ \$PIN_DONE == 1 ]] || { cat '$backup/source-definitions.nix' >'$DEFS'; cat '$backup/source.nix' >'$SOURCE'; echo '==> Restored lucee/ after the failure' >&2; }; rm -rf '$backup'" EXIT
+
+  echo "==> Writing $attr into lucee/source-definitions.nix" >&2
+  {
+    sed '$d' "$backup/source-definitions.nix"
+    printf '%s\n\n}\n' "$pin"
+  } >"$DEFS"
+
+  hash=$(mvn_deps_hash "$attr")
+  echo "    $hash" >&2
+  sed -i "/^  $attr = {/,/^  };/s|$FAKE_HASH|$hash|" "$DEFS"
+
+  major="${version%%.*}"
+  rest="${version#*.}"
+  minor="${rest%%.*}"
+  set_alias "lucee${major}" "$attr"
+  set_alias "lucee${major}_${minor}" "$attr"
+
+  PIN_DONE=1
+}
+
+auto() {
+  local v line major max_line current attr failed=() pinned
+  local -A newest=() lines=()
+
+  while IFS= read -r line; do
+    if [[ -n "$line" ]]; then lines[$line]=1; fi
+  done < <(sed -n 's/^    lucee\([0-9]*\)_\([0-9]*\) = .*/\1.\2/p' "$SOURCE")
+  max_line=$(printf '%s\n' "${!lines[@]}" | sort -V | tail -n1)
+
+  echo "==> Reading release versions from Maven Central" >&2
+  while IFS= read -r v; do
+    [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    major="${v%%.*}"
+    line="${v%.*.*}"
+    ((major >= 7)) || continue
+    [[ -n "${lines[$line]:-}" ]] || newer "$line" "$max_line" || continue
+    if [[ -z "${newest[$line]:-}" ]] || newer "$v" "${newest[$line]}"; then
+      newest[$line]="$v"
+    fi
+  done < <(stable_versions)
+
+  pinned=$(pinned_attrs)
+  for line in $(printf '%s\n' "${!newest[@]}" | sort -V); do
+    v="${newest[$line]}"
+    attr="lucee${v//./_}"
+    if grep -qx "$attr" <<<"$pinned"; then
+      echo "==> $line: $v is pinned" >&2
+      continue
+    fi
+    current=$(alias_target "lucee${line//./_}")
+    if [[ -n "$current" ]] && ! newer "$v" "$(attr_version "$current")"; then
+      echo "==> $line: $v is not newer than $current, skipping" >&2
+      continue
+    fi
+    echo "==> $line: pinning $v" >&2
+    if ! "$BASH" "$0" --write "$v"; then
+      echo "ERROR: $line: pinning $v failed, skipped" >&2
+      failed+=("$v")
+    fi
+  done
+
+  if [[ ${#failed[@]} -gt 0 ]]; then
+    echo "ERROR: not pinned: ${failed[*]}" >&2
+    exit 1
+  fi
+}
+
+case "${1:-}" in
+  "")
+    echo "Available release versions (from Maven Central):" >&2
+    stable_versions
+    ;;
+  --attrset)
+    shift
+    attrset "$1" 0 "${@:2}"
+    ;;
+  --write)
+    shift
+    [[ $# -ge 1 ]] || { echo "usage: $0 --write <version> [rev]" >&2; exit 1; }
+    write_pin "$@"
+    ;;
+  --auto)
+    auto
+    ;;
+  *)
+    attrset "$1" 1 "${@:2}"
+    ;;
+esac

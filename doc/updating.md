@@ -7,10 +7,43 @@ Lucee is built from source (`lucee/source.nix`) from a pinned commit of
 The old HTML-scraping updater (`tools/lucee-updater`) is gone: the redesign of
 download.lucee.org made it silently emit empty catalogs. The replacement reads
 machine-readable sources (Maven Central metadata, git refs, the core
-MANIFEST.MF) and never writes files itself — every failure is loud, every
-change goes through a human diff.
+MANIFEST.MF). Every failure is loud, and every change still goes through a
+human diff: either your own, or the PR the updater opens on Gradient.
 
-## Updating to a new Lucee release
+## Automatic update (`nix run .#update-lucee`)
+
+```sh
+nix run .#update-lucee                # update, then nix flake check -L
+nix run .#update-lucee -- --no-test   # update only
+```
+
+Run it from the root of the checkout; it edits the files in `$PWD`. It runs
+`tools/update-lucee.sh --auto`, which:
+
+- reads the release versions from Maven Central and takes the newest release
+  of every `major.minor` line >= 7.0 that already has an alias in
+  `lucee/source.nix` or is newer than all of them,
+- skips lines whose newest release is already pinned,
+- resolves, verifies and prefetches each new release exactly like the manual
+  path below, inserts it into `lucee/source-definitions.nix`, and fills in
+  `mvnDepsHash` by building the fixed-output Maven deps once with the fake
+  hash and taking the `got:` hash,
+- points `lucee<major>_<minor>` (added if missing) and `lucee<major>` in the
+  `aliases` of `lucee/source.nix` at the new pin when it is the newest of its
+  line / major.
+
+A release that fails (for example the branch head moved past the release) is
+reported and left out, the other lines still land, and the run exits non-zero.
+`./tools/update-lucee.sh --write <version> [rev]` does the same for one
+version you name, including an explicit `rev`.
+
+After the update the app tests the result: no diff means exit 0; otherwise it
+runs `nix flake check -L` (format, Masa checks and the `image-health` VM test,
+which boots an image on the `lucee7` alias) and builds every new pin. Inside a
+Gradient exec job it does the same on the CI workers with `gradient build`
+and only then opens a PR, see [CI](ci.md#scheduled-updates-gradient-21).
+
+## Updating to a new Lucee release by hand
 
 1. List available releases:
 
@@ -77,6 +110,12 @@ change goes through a human diff.
 - **pom says `-SNAPSHOT` at the branch head** — the release branch moved past
   the release commit. Find the commit whose pom matches the release version
   (`git log` on the branch) and use its sha as `rev` manually.
+- **pom says `${revision}`** — from 7.1.2 (and 8.0) on, Lucee uses CI-friendly
+  Maven versions (LDEV-6516): the pom only says
+  `<base>.0-SNAPSHOT` and the release build injects `-Drevision=<version>`,
+  so no commit's pom matches the release. These lines cannot be pinned until
+  `lucee/source.nix` passes `-Drevision` and the updater takes the release
+  tag's `^{}` commit; `--auto` reports and skips them.
 
 ## Prebuilt `-bin` jars (`lucee/definitions.nix`)
 
@@ -100,17 +139,35 @@ turned into `pkgs.masaCMS.masa<version>` attrs by `masa/definitions.nix`. The ne
 pin is `pkgs.masaCMS.default`.
 
 ```sh
+nix run .#update-masa                                 # add new tags, then nix flake check -L
+nix run .#update-masa -- --no-test                    # add new tags only
 ./tools/update-masa.sh --list                         # stable tags on GitHub
-./tools/update-masa.sh > masa/versions.nix           # regenerate the default set
-./tools/update-masa.sh 7.6.2                          # one tag; merge into versions.nix
+./tools/update-masa.sh --write                        # add new default-set tags to versions.nix
+./tools/update-masa.sh --write <tag>                  # add a tag outside the default set
+./tools/update-masa.sh --write --refresh              # regenerate versions.nix from scratch
+./tools/update-masa.sh 7.6.2                          # print pins to stdout, write nothing
 ```
 
 The default set is every stable tag from 7.2 on plus the last 7.1 build
 (7.1 has ~430 build tags; add older ones by name if a project needs them).
-Like `update-lucee.sh` the script never writes files itself. It prefetches
-each tag, which gives the hash and lets it decide which patches the tree
-needs; a patch whose target is there but which no longer applies is an
-error. Then:
+`--write` is incremental: entries already in `masa/versions.nix` are kept and
+only new tags are prefetched. `--refresh` prefetches everything again (with
+tags: just those). Prefetching a tag gives the hash and lets the script
+decide which patches the tree needs; a patch whose target is there but which
+no longer applies is an error. The file is generated with
+`lib.generators.toPretty` from the flake's nixpkgs and run through `nix fmt`.
+
+A GitHub token is optional. The script takes `GH_TOKEN`, else
+`GRADIENT_SECRET_GITHUB_TOKEN` (a Gradient secret named `github-token`), else
+`gh auth token` when `gh` is installed, else it calls the API
+unauthenticated. That is limited to 60 requests an hour: enough for the
+incremental `--write` (a handful of tag-list pages plus one fetch per new
+tag), not for a full `--refresh`.
+
+`nix run .#update-masa` runs `--write` (extra arguments are passed on), then
+tests like the Lucee app: `nix flake check -L` plus a build of every new
+`masa<version>`, or on Gradient the same through `gradient build` before the
+PR. By hand:
 
 ```sh
 nix build .#legacyPackages.x86_64-linux.masa.default

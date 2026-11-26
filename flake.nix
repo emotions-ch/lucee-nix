@@ -164,6 +164,9 @@
 
           formatter = treefmtEval.config.build.wrapper;
 
+          # Self-writing updaters, also Gradient exec jobs (see doc/updating.md)
+          apps = import ./tools/apps.nix { inherit pkgs; };
+
           # for `nix flake check`
           checks = {
             formatting = treefmtEval.config.build.check self;

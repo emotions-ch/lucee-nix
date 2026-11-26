@@ -1,11 +1,12 @@
 #!/usr/bin/env nix-shell
-#!nix-shell -i bash -p gh jq gnupatch
-#!nix-shell -p "(builtins.getFlake \"github:sempruijs/json2nix\").packages.${builtins.currentSystem}.default"
+#!nix-shell -i bash -p curl jq gnupatch
 # Generate masa/versions.nix, the MasaCMS pins masa/definitions.nix reads.
 #
-# Dependencies come from the nix-shell shebang; gh must be logged in. If it
-# is not:
-#   nix run nixpkgs#gh -- auth login
+# Dependencies come from the nix-shell shebang (or the update-masa flake app).
+# A GitHub token is optional: GH_TOKEN, else GRADIENT_SECRET_GITHUB_TOKEN, else
+# `gh auth token` when gh is installed, else unauthenticated. Unauthenticated
+# API calls are limited to 60 an hour, enough for --write but not for a full
+# --refresh.
 #
 # Usage:
 #   ./tools/update-masa.sh --list              # list the stable tags on GitHub
@@ -13,34 +14,66 @@
 #   ./tools/update-masa.sh                     # print pins for the default set:
 #                                              # every stable tag >= 7.2, plus
 #                                              # the last 7.1 build
+#   ./tools/update-masa.sh --write             # add the default-set tags missing
+#                                              # from masa/versions.nix to it
+#   ./tools/update-masa.sh --write 7.6.2 ...   # add these tags to it
+#   ./tools/update-masa.sh --write --refresh   # regenerate it from scratch
+#   ./tools/update-masa.sh --write --refresh 7.6.2
+#                                              # prefetch these tags again
 #
-# Prints the finished Nix to stdout; redirect it into masa/versions.nix
-# yourself (merge by hand when pinning single tags). Deliberately not
-# self-writing. Each tag is prefetched into the store to get its hash and to
-# decide which of masa/patches/ it needs; a patch whose target exists but which
-# does not apply is reported loudly.
+# Without --write it prints the finished Nix to stdout. Each tag is prefetched
+# into the store to get its hash and to decide which of masa/patches/ it needs;
+# a patch whose target exists but which does not apply is reported loudly.
 set -euo pipefail
 
 REPO="MasaCMS/MasaCMS"
 
-# Authenticated through gh: unauthenticated GitHub API calls (tag listing, and
-# nix resolving github: refs) run into the rate limit long before ~70 tags.
-GH_TOKEN="$(gh auth token)"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PATCHES="$ROOT/masa/patches"
+VERSIONS="$ROOT/masa/versions.nix"
 
-stable_tags() {
-  gh api --paginate "repos/$REPO/tags" --jq '.[].name' |
-    grep -E '^[0-9]+(\.[0-9]+)+$' | sort -V
-}
-
-if [[ "${1:-}" == "--list" ]]; then
-  stable_tags
-  exit 0
+GH_TOKEN="${GH_TOKEN:-${GRADIENT_SECRET_GITHUB_TOKEN:-}}"
+if [[ -z "$GH_TOKEN" ]] && command -v gh >/dev/null; then
+  GH_TOKEN="$(gh auth token 2>/dev/null || true)"
 fi
 
-if [[ $# -gt 0 ]]; then
-  tags=("$@")
+curl_auth=()
+access_tokens=()
+if [[ -n "$GH_TOKEN" ]]; then
+  curl_auth=(-H "Authorization: Bearer $GH_TOKEN")
+  access_tokens=(--option access-tokens "github.com=$GH_TOKEN")
+else
+  echo "==> No GitHub token, using the unauthenticated API" >&2
+fi
+
+stable_tags() {
+  local page=1 names
+  while :; do
+    names=$(curl -fsSL "${curl_auth[@]}" -H "Accept: application/vnd.github+json" \
+      "https://api.github.com/repos/$REPO/tags?per_page=100&page=$page" | jq -r '.[].name')
+    [[ -n "$names" ]] || break
+    printf '%s\n' "$names"
+    page=$((page + 1))
+  done | grep -E '^[0-9]+(\.[0-9]+)+$' | sort -V
+}
+
+write=0
+refresh=0
+args=()
+for a in "$@"; do
+  case "$a" in
+    --list)
+      stable_tags
+      exit 0
+      ;;
+    --write) write=1 ;;
+    --refresh) refresh=1 ;;
+    *) args+=("$a") ;;
+  esac
+done
+
+if [[ ${#args[@]} -gt 0 ]]; then
+  tags=("${args[@]}")
 else
   mapfile -t all < <(stable_tags)
   tags=()
@@ -67,7 +100,7 @@ needs_patches() {
 pin() {
   local tag=$1 json src hash p patches=()
   echo "==> $tag" >&2
-  json=$(nix flake prefetch --json --option access-tokens "github.com=$GH_TOKEN" "github:$REPO/$tag")
+  json=$(nix flake prefetch --json "${access_tokens[@]}" "github:$REPO/$tag")
   src=$(jq -r .storePath <<<"$json")
   hash=$(jq -r .hash <<<"$json")
   while IFS= read -r p; do
@@ -84,16 +117,35 @@ pin() {
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-for t in "${tags[@]}"; do pin "$t"; done | jq -s 'add' >"$tmp/versions.json"
 
-# json2nix is interactive: it asks for the input and the output file name.
-printf '%s\n%s\n' "$tmp/versions.json" "$tmp/versions.nix" |
-  json2nix >/dev/null
+echo '{}' >"$tmp/existing.json"
+if [[ $write == 1 ]] && [[ $refresh == 0 || ${#args[@]} -gt 0 ]]; then
+  nix eval --json --file "$VERSIONS" >"$tmp/existing.json"
+fi
+if [[ $write == 1 && $refresh == 0 ]]; then
+  mapfile -t tags < <(jq -r --args '$ARGS.positional - keys | .[]' "${tags[@]}" <"$tmp/existing.json")
+  if [[ ${#tags[@]} -eq 0 ]]; then
+    echo "==> masa/versions.nix has every tag already" >&2
+    exit 0
+  fi
+fi
 
-# Through the flake's formatter (self.formatter), as if it were masa/versions.nix.
+for t in "${tags[@]}"; do pin "$t"; done | jq -s 'add' >"$tmp/new.json"
+jq -s 'add' "$tmp/existing.json" "$tmp/new.json" >"$tmp/versions.json"
+
+# lib.generators.toPretty from the flake's own nixpkgs, then through the
+# flake's formatter (self.formatter) as if it were masa/versions.nix.
 {
   echo "# MasaCMS pins: version -> source hash + the masa/patches/ it needs."
   echo "# Generated by tools/update-masa.sh (see doc/updating.md)."
-  cat "$tmp/versions.nix"
+  nix eval --raw --impure --inputs-from "$ROOT" nixpkgs#lib \
+    --apply "lib: lib.generators.toPretty { } (builtins.fromJSON (builtins.readFile $tmp/versions.json))"
   echo
-} | (cd "$ROOT" && nix fmt -- --stdin masa/versions.nix)
+} | (cd "$ROOT" && nix fmt -- --stdin masa/versions.nix) >"$tmp/versions.nix"
+
+if [[ $write == 1 ]]; then
+  cat "$tmp/versions.nix" >"$VERSIONS"
+  echo "==> Wrote masa/versions.nix" >&2
+else
+  cat "$tmp/versions.nix"
+fi

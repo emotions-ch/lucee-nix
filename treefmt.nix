@@ -15,10 +15,6 @@
   };
 
   settings.formatter = {
-    ormolu.excludes = [
-      "tools/lucee-updater/dist-newstyle/**"
-    ];
-
     nixpkgs-fmt.excludes = [
       "extensions/definitions.nix"
       "lucee/definitions.nix"

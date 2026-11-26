@@ -69,6 +69,7 @@ lucee-nix/
 │   ├── default/        # plain Lucee project
 │   └── masa/           # MasaCMS project
 ├── tools/              # Development and maintenance tools
+│   ├── apps.nix        # `nix run .#update-lucee` / `.#update-masa` (also Gradient exec jobs)
 │   ├── update-lucee.sh # Generate source build pins (see doc/updating.md)
 │   └── update-masa.sh  # Generate masa/versions.nix (see doc/updating.md)
 ├── doc/                # Documentation
