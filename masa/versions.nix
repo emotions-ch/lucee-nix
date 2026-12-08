@@ -43,6 +43,18 @@
       "masa-utility-querytostruct.patch"
     ];
   };
+  "7.2.14" = {
+    hash = "sha256-cu8yVufXgBqlo9mCd9fQBpB/W8SHdMbaFWSHFy17rO0=";
+    patches = [
+      "masa-utility-querytostruct.patch"
+    ];
+  };
+  "7.2.15" = {
+    hash = "sha256-jxoNB997HmcPpKzrYgB24LqSY2Rbop/RxFPRRsBfKZw=";
+    patches = [
+      "masa-utility-querytostruct.patch"
+    ];
+  };
   "7.2.2" = {
     hash = "sha256-dxKqpnseEtYczzc+1R3HAU7GZAcb6LNlEDVj9k9a7+w=";
     patches = [
@@ -157,8 +169,20 @@
       "masa-utility-querytostruct.patch"
     ];
   };
+  "7.3.19" = {
+    hash = "sha256-+JuNfqUtqsYaSATpoqy/WH4367QGGN5kE18UeQrbooc=";
+    patches = [
+      "masa-utility-querytostruct.patch"
+    ];
+  };
   "7.3.2" = {
     hash = "sha256-61oNVAXQJLGXLL19HRyowkOF7r2YcJePvBUqWLixmYw=";
+    patches = [
+      "masa-utility-querytostruct.patch"
+    ];
+  };
+  "7.3.20" = {
+    hash = "sha256-iFUVZKMtCIWv95Qxt36nM/yk2gQEoi+iCH1ftl3zs+A=";
     patches = [
       "masa-utility-querytostruct.patch"
     ];
@@ -233,6 +257,14 @@
     hash = "sha256-AIUNKLWsxEoox8iIj4+UKHuxkmsN2GsW8Qljk8jDP5Q=";
     patches = [ ];
   };
+  "7.4.14" = {
+    hash = "sha256-aP+imwkXPUZ0c7RFuEtFQ+j+EONtpLLoN1NPXGbKNEc=";
+    patches = [ ];
+  };
+  "7.4.15" = {
+    hash = "sha256-D7cC2v3z7YkPin7MUhLUTlqQKg6M+SjYkxpRB9H6CCs=";
+    patches = [ ];
+  };
   "7.4.2" = {
     hash = "sha256-yTtWSHalTweWgyPJAGgLXzJtNkmSMPKjxn/lx4kRpKs=";
     patches = [
@@ -299,12 +331,28 @@
     hash = "sha256-VCH10t28qGxwJkYUBE1XASY5X04CcyzLA9WitPgppvM=";
     patches = [ ];
   };
+  "7.5.7" = {
+    hash = "sha256-AnD5l+QEcIG364pP+8LAnUiIe4J73NQg0PfavlRi7jg=";
+    patches = [ ];
+  };
+  "7.5.8" = {
+    hash = "sha256-vO1fsr6sGv1zbwk4ibvS/pWe77mKmNX8+z1hRv5iXbk=";
+    patches = [ ];
+  };
   "7.6.0" = {
     hash = "sha256-nAYQ9Mi/QUBf6KGoo/dUD4hc0KKlrdLNjTkHR9h5fLM=";
     patches = [ ];
   };
   "7.6.1" = {
     hash = "sha256-kSxiqzbGv6IEzS4moparEPaqEW/scGGKSY67vhAJhyU=";
+    patches = [ ];
+  };
+  "7.6.2" = {
+    hash = "sha256-hmwHvgYAQ4m9XIFA6swDPjgCg7qxfjjXGZMVMp3z9b4=";
+    patches = [ ];
+  };
+  "7.6.3" = {
+    hash = "sha256-qtAkgqE5eoHj3GVKodrawVzHqvP8nqRwwi7Ml0qF4jE=";
     patches = [ ];
   };
 }
